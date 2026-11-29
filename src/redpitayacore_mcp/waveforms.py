@@ -6,76 +6,107 @@ module, so what a burst can contain is reviewed here, not chosen by a caller.
 
 from __future__ import annotations
 
-import hashlib
 import math
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from functools import lru_cache
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Any, Literal, cast, get_args
+from typing import Literal, cast, get_args
 
 import numpy as np
 import numpy.typing as npt
 
 from .protocol import TX_BLOCK_SAMPLES, ramp_blocks
+from .waveform_base import (
+    BURST_INDEX_MAX,
+    N_PAYLOAD_MAX,
+    N_PAYLOAD_MIN,
+    QPSK_RRC_BETA,
+    QPSK_RRC_SPAN,
+    QPSK_SPS,
+    REPETITIONS_MAX,
+    SAMPLE_GRID,
+    Complex,
+    Waveform,
+    WaveformSpec,
+    _require_int,
+    _rrc_taps,
+    rrc_taps,
+    sha256_complex64,
+    snap_to_grid,
+)
+from .waveform_library import library_specs
 
 # aura_qpsk_v1. Symbols and modulate() match AURA's reference (src/aura/acquisition/synthetic_rf.py)
 # bit for bit in float64; the sent samples are that output, peak-scaled and snapped to the grid.
-QPSK_SPS = 8
-QPSK_RRC_BETA = 0.35
-QPSK_RRC_SPAN = 8  # symbols
 QPSK_PN_SEED = 0x5A
 QPSK_PN_SYMBOLS = 16
 QPSK_PN_REPETITIONS = 4
 QPSK_RAMP_SYMBOLS = 8
 QPSK_PAYLOAD_SEED = 0xA5
 
-# Sent samples are snapped to multiples of 2**-24 of full scale, truncating toward zero. Float64
-# results differ between machines (BLAS dot kernels, SIMD sin/cos) at noise level, and float32 keeps
-# that noise where terms cancel (values near 1e-19), so unsnapped bytes and their SHA-256 differ
-# between machines. The grid is about 1/1000 of one 14-bit DAC step.
-SAMPLE_GRID = 2.0**-24
+WaveformName = Literal[
+    "aura_qpsk_v1",
+    "aura_cw_v1",
+    "aura_am_v1",
+    "aura_dsbsc_v1",
+    "aura_ssb_v1",
+    "aura_nbfm_v1",
+    "aura_wbfm_v1",
+    "aura_pm_v1",
+    "aura_ook_v1",
+    "aura_ask4_v1",
+    "aura_bpsk_v1",
+    "aura_psk8_v1",
+    "aura_pi4qpsk_v1",
+    "aura_qam16_v1",
+    "aura_qam64_v1",
+    "aura_fsk2_v1",
+    "aura_fsk4_v1",
+    "aura_gmsk_v1",
+    "aura_ofdm_v1",
+    "aura_dsss_v1",
+    "aura_css_v1",
+    "aura_pulse_v1",
+    "aura_lfm_v1",
+    "aura_nlfm_v1",
+    "aura_barker13_v1",
+    "aura_p4_v1",
+    "aura_fmcw_saw_v1",
+    "aura_fmcw_tri_v1",
+    "aura_fhop_v1",
+]
 
-BURST_INDEX_MAX = 10_000
-N_PAYLOAD_MIN, N_PAYLOAD_MAX = 16, 512
-REPETITIONS_MAX = 100
-
-WaveformName = Literal["aura_qpsk_v1"]
-
-Complex = npt.NDArray[np.complex128]
-
-
-@lru_cache(maxsize=1)
-def _rrc_taps() -> npt.NDArray[np.float64]:
-    """Root-raised-cosine taps with unit energy. Kept as a scalar loop, like the reference,
-    so every tap is computed by the same operations in the same order."""
-    sps, beta, span = QPSK_SPS, QPSK_RRC_BETA, QPSK_RRC_SPAN
-    n = np.arange(-span * sps // 2, span * sps // 2 + 1) / sps
-    taps = np.empty_like(n)
-    for i, t in enumerate(n):
-        if np.isclose(t, 0.0):
-            taps[i] = 1 - beta + 4 * beta / np.pi
-        elif np.isclose(abs(t), 1 / (4 * beta)):
-            taps[i] = (
-                beta
-                / np.sqrt(2)
-                * (
-                    (1 + 2 / np.pi) * np.sin(np.pi / (4 * beta))
-                    + (1 - 2 / np.pi) * np.cos(np.pi / (4 * beta))
-                )
-            )
-        else:
-            taps[i] = (
-                np.sin(np.pi * t * (1 - beta)) + 4 * beta * t * np.cos(np.pi * t * (1 + beta))
-            ) / (np.pi * t * (1 - (4 * beta * t) ** 2))
-    unit: npt.NDArray[np.float64] = taps / np.sqrt(np.sum(taps**2))
-    unit.setflags(write=False)
-    return unit
-
-
-def rrc_taps() -> npt.NDArray[np.float64]:
-    """A copy of the aura_qpsk_v1 shaping filter (65 taps, unit energy)."""
-    return _rrc_taps().copy()
+# The waveform interface, including the pieces that now live in waveform_base.
+__all__ = [
+    "BURST_INDEX_MAX",
+    "BurstStream",
+    "Complex",
+    "N_PAYLOAD_MAX",
+    "N_PAYLOAD_MIN",
+    "QPSK_PAYLOAD_SEED",
+    "QPSK_PN_REPETITIONS",
+    "QPSK_PN_SEED",
+    "QPSK_PN_SYMBOLS",
+    "QPSK_RAMP_SYMBOLS",
+    "QPSK_RRC_BETA",
+    "QPSK_RRC_SPAN",
+    "QPSK_SPS",
+    "REPETITIONS_MAX",
+    "SAMPLE_GRID",
+    "WAVEFORMS",
+    "Waveform",
+    "WaveformName",
+    "WaveformSpec",
+    "burst_symbols",
+    "modulate",
+    "payload_symbols",
+    "pn_symbols",
+    "qpsk",
+    "ramp_symbols",
+    "rrc_taps",
+    "sha256_complex64",
+    "snap_to_grid",
+    "waveform_spec",
+]
 
 
 def qpsk(rng: np.random.Generator, n: int) -> Complex:
@@ -114,42 +145,6 @@ def modulate(symbols: Complex) -> Complex:
     up = np.zeros(len(symbols) * QPSK_SPS, dtype=complex)
     up[::QPSK_SPS] = symbols
     return cast(Complex, np.convolve(up, _rrc_taps(), mode="full"))
-
-
-def snap_to_grid(values: Complex) -> npt.NDArray[np.complex64]:
-    """Snap to multiples of SAMPLE_GRID, truncating toward zero, so magnitudes never grow.
-
-    Adding 0.0 turns -0.0 into 0.0, so the bytes do not depend on the sign of a zero either.
-    Every grid value within full scale is exact in float32.
-    """
-    if not np.all(np.isfinite(values)) or np.max(np.abs(values), initial=0.0) > 1:
-        raise ValueError("Samples must be finite and within full scale")
-    real = np.trunc(values.real / SAMPLE_GRID) * SAMPLE_GRID + 0.0
-    imag = np.trunc(values.imag / SAMPLE_GRID) * SAMPLE_GRID + 0.0
-    snapped = np.empty(len(values), dtype=np.complex64)
-    snapped.real, snapped.imag = real, imag
-    return snapped
-
-
-def sha256_complex64(samples: npt.NDArray[np.complex64]) -> str:
-    """SHA-256 of little-endian complex64 (float32 I, float32 Q), the bytes the DAC is sent."""
-    return hashlib.sha256(samples.astype("<c8").tobytes()).hexdigest()
-
-
-@dataclass(frozen=True)
-class Waveform:
-    """One burst of a built-in waveform, scaled so its peak magnitude is the amplitude."""
-
-    name: str
-    samples: npt.NDArray[np.complex64]
-    samples_per_symbol: int
-    details: Mapping[str, Any]
-
-
-def _require_int(name: str, value: object, low: int, high: int) -> int:
-    if type(value) is not int or not low <= value <= high:
-        raise ValueError(f"{name} must be an integer from {low} to {high}")
-    return value
 
 
 def _aura_qpsk_v1(amplitude: float, burst_index: int, n_payload: int) -> Waveform:
@@ -195,16 +190,6 @@ def _aura_qpsk_v1(amplitude: float, burst_index: int, n_payload: int) -> Wavefor
     )
 
 
-@dataclass(frozen=True)
-class WaveformSpec:
-    name: str
-    description: str
-    samples_per_symbol: int
-    # Half of the nominal occupied bandwidth, as a fraction of the sample rate.
-    half_bandwidth_fraction: float
-    generate: Callable[[float, int, int], Waveform]
-
-
 # Read-only at runtime. A new waveform needs a code change and review, never tool input.
 WAVEFORMS: Mapping[str, WaveformSpec] = MappingProxyType(
     {
@@ -215,7 +200,8 @@ WAVEFORMS: Mapping[str, WaveformSpec] = MappingProxyType(
             samples_per_symbol=QPSK_SPS,
             half_bandwidth_fraction=(1 + QPSK_RRC_BETA) / (2 * QPSK_SPS),
             generate=_aura_qpsk_v1,
-        )
+        ),
+        **library_specs(),
     }
 )
 if set(get_args(WaveformName)) != set(WAVEFORMS):

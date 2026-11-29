@@ -507,7 +507,8 @@ async def test_mock_refusal_keeps_no_settings():
 
 
 def test_profile_lists_the_built_in_waveforms():
-    assert Service(Settings()).profile()["tx_waveforms"] == ["aura_qpsk_v1"]
+    assert Service(Settings()).profile()["tx_waveforms"] == sorted(WAVEFORMS)
+    assert "aura_qpsk_v1" in WAVEFORMS
 
 
 # --- Live streaming against the loopback fake board. ---
@@ -591,7 +592,7 @@ def test_registry_cannot_be_changed_at_runtime():
         del WAVEFORMS["aura_qpsk_v1"]  # type: ignore[attr-defined]
     with pytest.raises(dataclasses.FrozenInstanceError):
         spec.generate = lambda *args: None  # type: ignore[misc]
-    assert list(WAVEFORMS) == ["aura_qpsk_v1"]
+    assert "evil" not in WAVEFORMS and "aura_qpsk_v1" in WAVEFORMS
     assert waveform_spec("aura_qpsk_v1") is spec
 
 
@@ -626,7 +627,7 @@ async def test_tool_input_cannot_supply_samples_or_new_waveforms():
         "key_ptt",
         "acknowledge_rf_output",
     }
-    assert schema["properties"]["waveform"].get("const") == "aura_qpsk_v1"
+    assert set(schema["properties"]["waveform"]["enum"]) == set(WAVEFORMS)
     assert all(
         prop.get("type") in {"integer", "number", "boolean", "string"}
         for prop in schema["properties"].values()
@@ -652,4 +653,4 @@ async def test_tool_input_cannot_supply_samples_or_new_waveforms():
     )
     assert isinstance(result, dict)
     assert result["waveform"]["baseband_sha256"] == SHA_0_96_001
-    assert list(WAVEFORMS) == ["aura_qpsk_v1"]
+    assert "evil" not in WAVEFORMS and "aura_qpsk_v1" in WAVEFORMS
